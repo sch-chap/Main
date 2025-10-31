@@ -1,0 +1,73 @@
+version: '3.8'
+
+services:
+  # Redis for Celery broker and result backend
+  redis:
+    image: redis:7-alpine
+    container_name: video_processor_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI web server
+  web:
+    build:
+      context: .
+      target: base
+    container_name: video_processor_web
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - ENV=development
+    env_file:
+      - .env
+    volumes:
+      - ./:/app
+      - /tmp/video_storage:/tmp/video_storage
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Celery worker for video processing
+  celery_worker:
+    build:
+      context: .
+      target: celery-worker
+    container_name: video_processor_celery
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      - ./:/app
+      - /tmp/video_storage:/tmp/video_storage
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: celery -A tasks.celery_app worker --loglevel=info --concurrency=4
+
+  # Celery Flower (monitoring dashboard)
+  flower:
+    build:
+      context: .
+      target: base
+    container_name: video_processor_flower
+    ports:
+      - "5555:5555"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+      - celery_worker
+    command: celery -A tasks.celery_app flower --port=5555
+
+volumes:
+  redis_data:
